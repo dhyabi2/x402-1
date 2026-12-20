@@ -11,6 +11,7 @@ use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
+use Quebracho\X402\Bazaar;
 use Quebracho\X402\EvmExact;
 use Quebracho\X402\FileClaims;
 use Quebracho\X402\Networks;
@@ -72,6 +73,46 @@ final class X402MiddlewareTest extends TestCase
         self::assertSame(0, $this->runs);
     }
 
+    public function testThe402CarriesTheSellersExtensionsInBodyAndHeader(): void
+    {
+        $req = Networks::requirements('eip155:84532', '0.01', '0x000000000000000000000000000000000000dEaD');
+        $f = new Psr17Factory();
+        $bazaar = Bazaar::http('POST', ['type' => 'object', 'properties' => ['url' => ['type' => 'string']], 'required' => ['url']], ['url' => 'https://example.test']);
+        $seen = [];
+        $middleware = new X402Middleware([new EvmExact()], fn () => [$req], (new FileClaims($this->claimsDir()))->__invoke(...), $f, $f, Settlement::mock(), extensions: function (ServerRequestInterface $r) use ($bazaar, &$seen): array {
+            $seen[] = $r->getUri()->getPath();
+
+            return $bazaar;
+        });
+
+        $response = $middleware->process(new ServerRequest('POST', 'https://example.test/sale'), $this->handler());
+        $body = json_decode((string) $response->getBody(), true);
+
+        self::assertSame(402, $response->getStatusCode());
+        self::assertSame(['x402Version', 'error', 'resource', 'accepts', 'extensions'], array_keys($body));
+        self::assertSame(json_decode(json_encode($bazaar), true), $body['extensions']);
+        self::assertSame($body, PaymentHeaders::decode($response->getHeaderLine(PaymentHeaders::REQUIRED)));
+        self::assertSame(['/sale'], $seen);
+    }
+
+    public function testWithoutExtensionsThe402HasNoExtensionsKey(): void
+    {
+        $response = $this->middleware()->process(new ServerRequest('POST', 'https://example.test/mcp'), $this->handler());
+
+        self::assertArrayNotHasKey('extensions', json_decode((string) $response->getBody(), true));
+    }
+
+    public function testExtensionsThatAreNotKeyedByNameAreLeftOut(): void
+    {
+        $req = Networks::requirements('eip155:84532', '0.01', '0x000000000000000000000000000000000000dEaD');
+        $f = new Psr17Factory();
+        $middleware = new X402Middleware([new EvmExact()], fn () => [$req], (new FileClaims($this->claimsDir()))->__invoke(...), $f, $f, Settlement::mock(), extensions: fn () => ['bazaar']);
+
+        $response = $middleware->process(new ServerRequest('POST', 'https://example.test/sale'), $this->handler());
+
+        self::assertArrayNotHasKey('extensions', json_decode((string) $response->getBody(), true));
+    }
+
     public function testPaidRequestRunsAndGetsAReceipt(): void
     {
         $response = $this->middleware()->process($this->paidRequest(), $this->handler());
@@ -119,5 +160,46 @@ final class X402MiddlewareTest extends TestCase
         $receipt = PaymentHeaders::decode($response->getHeaderLine(PaymentHeaders::RESPONSE));
         self::assertFalse($receipt['success']);
         self::assertSame('insufficient_funds', $receipt['errorReason']);
+    }
+
+    private function middlewareWithExtensions(\Closure $extensions): X402Middleware
+    {
+        $req = Networks::requirements('eip155:84532', '0.01', '0x000000000000000000000000000000000000dEaD');
+        $f = new Psr17Factory();
+
+        return new X402Middleware([new EvmExact()], fn () => [$req], (new FileClaims($this->claimsDir()))->__invoke(...), $f, $f, Settlement::mock(), extensions: $extensions);
+    }
+
+    public function testExtensionsThatThrowLeaveThe402WithoutThemInsteadOfFailing(): void
+    {
+        $response = $this->middlewareWithExtensions(static fn () => throw new \RuntimeException('seller schema is broken'))
+            ->process(new ServerRequest('POST', 'https://example.test/mcp'), $this->handler());
+
+        self::assertSame(402, $response->getStatusCode());
+        self::assertArrayNotHasKey('extensions', json_decode((string) $response->getBody(), true));
+    }
+
+    /** Extensions that cannot be JSON leave the 402 without them, never a 500 (x402 review, 2026-12-16). */
+    public function testExtensionsThatAreNotJsonLeaveThe402WithoutThem(): void
+    {
+        $response = $this->middlewareWithExtensions(static fn (): array => ['bazaar' => ['info' => \NAN]])
+            ->process(new ServerRequest('POST', 'https://example.test/mcp'), $this->handler());
+
+        self::assertSame(402, $response->getStatusCode());
+        self::assertArrayNotHasKey('extensions', json_decode((string) $response->getBody(), true));
+    }
+
+    public function testAPaidRequestNeverRunsTheExtensions(): void
+    {
+        $calls = 0;
+        $paid = $this->paidRequest();
+        $response = $this->middlewareWithExtensions(function () use (&$calls): array {
+            ++$calls;
+
+            throw new \RuntimeException('must not be needed on a paid request');
+        })->process($paid, $this->handler());
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame(0, $calls);
     }
 }

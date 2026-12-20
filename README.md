@@ -1,5 +1,14 @@
 # quebracho/x402
 
+[![Packagist version](https://img.shields.io/packagist/v/quebracho/x402)](https://packagist.org/packages/quebracho/x402)
+[![PHP 8.3+](https://img.shields.io/badge/PHP-8.3%2B-777BB4?logo=php&logoColor=white)](https://www.php.net/)
+[![x402](https://img.shields.io/badge/payments-x402-2F6FEB)](https://www.x402.org/)
+[![PSR-15 and PSR-18](https://img.shields.io/badge/PSR-15%20%C2%B7%2018-777BB4)](https://www.php-fig.org/psr/)
+![No framework](https://img.shields.io/badge/framework-none-lightgrey)
+[![PHPStan level 6](https://img.shields.io/badge/PHPStan-level%206-4F5B93)](phpstan.dist.neon)
+[![CI: ci](https://img.shields.io/github/actions/workflow/status/quebracho-digital/x402/ci.yml?branch=main&label=ci)](https://github.com/quebracho-digital/x402/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 [x402](https://www.x402.org/) payments for PHP: sign and verify payments, a
 PSR-15 middleware for sellers and a PSR-18 client for buyers. No framework. MIT.
 
@@ -13,6 +22,8 @@ PSR-15 middleware for sellers and a PSR-18 client for buyers. No framework. MIT.
 - **Safe by default:** OFAC screening is on, a replayed payment never runs your
   handler, a ledger state authorizes only the offer it paid for, and mock mode
   exists only by name.
+- **Discovery:** the 402 can carry the `bazaar` extension (`Bazaar::http()`,
+  `Bazaar::mcp()`), so a facilitator's catalogue lists what you sell.
 - **Chains:** EVM (EIP-3009), Solana; NEAR, Casper, Concordium and Nano are experimental.
 
 ## Install
@@ -21,7 +32,7 @@ PSR-15 middleware for sellers and a PSR-18 client for buyers. No framework. MIT.
 composer require quebracho/x402
 ```
 
-Needs PHP 8.3+, `ext-gmp`, `ext-sodium`, any PSR-7/17 implementation (e.g.
+Needs PHP 8.3+, `ext-gmp`, `ext-mbstring`, `ext-sodium`, any PSR-7/17 implementation (e.g.
 `nyholm/psr7`) and, for buying, any PSR-18 client.
 
 Upgrading: read [UPGRADE.md](UPGRADE.md) (from 0.3, OFAC screening is on by default).
@@ -44,6 +55,10 @@ facilitator, claim, run the handler, settle only on 2xx, answer with
 the answer to a retry. `Facilitators::from('mock', …)` is mock mode (real
 verification, nothing moves), never the default. `Seller` only names the
 options: `new X402Middleware(...)` takes the same ones by position.
+Give the facilitator's `$psr18` a timeout: PSR-18 has none, and a
+settlement that never answers holds the request for as long as the client
+waits. In the default flow the handler runs before the settlement; use
+`extra.paymentFlow = 'upfront'` for a handler with an effect you cannot undo.
 
 ```mermaid
 flowchart TD
@@ -66,7 +81,8 @@ flowchart TD
 
 Everything else about selling is in [docs/seller.md](docs/seller.md): the
 optional hooks, the payment ledger and its reconciler, events and logs,
-facilitators (generic, Circle, your own chain), MCP and job mode.
+facilitators (generic, Circle, your own chain), discovery (`bazaar`), MCP and
+job mode.
 
 ## Buy
 
@@ -77,14 +93,16 @@ $client = Buyer::with([new EvmExact(new Signer($testnetKey))], Budget::usd('eip1
     ->http($psr18);   // $psr18 must not follow redirects
 ```
 
-It pays a `402` once and retries. For MCP use `->mcp($psr18, $psr17)`. Budget,
+It pays a `402` once and retries, and hands back the `Response` as it
+came: a `200` that still carries a payment request is not the resource, so
+the code reading it must check. For MCP use `->mcp($psr18, $psr17)`. Budget,
 allowlist of sellers and timeouts: [docs/buyer.md](docs/buyer.md).
 
 ## Guides
 
 | Guide | What is in it |
 |---|---|
-| [docs/seller.md](docs/seller.md) | hooks, payment ledger, events and logs, facilitators, MCP, job mode |
+| [docs/seller.md](docs/seller.md) | hooks, payment ledger, events and logs, facilitators, discovery (`bazaar`), MCP, job mode |
 | [docs/a2a.md](docs/a2a.md) | A2A 0.3 and 1.0: the agent card, a paid skill, paying a task in band |
 | [docs/buyer.md](docs/buyer.md) | budget, seller allowlist, timeouts |
 | [docs/networks.md](docs/networks.md) | built-in networks, adding an EVM chain |
